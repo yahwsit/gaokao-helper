@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="container page-intro">
+    <div>
+        <p class="eyebrow">录取概率分析</p>
+        <h1>项目录取概率与趋势判断</h1>
+        <p class="intro-text">基于当前考生预估分、近年录取分和选科匹配率，评估各项目的高、中、低录取概率，并展示近三年趋势变化。</p>
+    </div>
+    <div class="intro-badge">支持单项目直达分析</div>
+</section>
+
+<section class="container probability-shell" id="probability-page">
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>顶部概览</h2>
+            <span class="helper-text">默认使用最新考生记录</span>
+        </div>
+        <div id="probability-overview" class="probability-overview">
+            <p class="empty-text">正在加载考生与整体形势...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>概率结果列表</h2>
+            <span id="probability-result-summary" class="helper-text">正在分析项目...</span>
+        </div>
+        <div id="probability-results" class="probability-list">
+            <p class="empty-text">正在生成概率分析...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>趋势总览</h2>
+            <span class="helper-text">按全部录取数据计算</span>
+        </div>
+        <div class="canvas-panel canvas-panel-wide">
+            <canvas id="admission-trend-chart"></canvas>
+        </div>
+        <div id="trend-stats" class="trend-stat-grid">
+            <p class="empty-text">正在加载趋势统计...</p>
+        </div>
+    </article>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='common.js') }}"></script>
+<script src="{{ url_for('static', filename='probability.js') }}"></script>
+{% endblock %}

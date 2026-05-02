@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="container page-intro">
+    <div>
+        <p class="eyebrow">项目详情</p>
+        <h1>项目详情与匹配分析</h1>
+        <p class="intro-text">查看项目完整字段、专业列表、录取分数记录，以及与当前考生的匹配情况。</p>
+    </div>
+    <a class="ghost-button inline-link-button" href="{{ url_for('index') }}">返回筛选首页</a>
+</section>
+
+<section class="container" data-program-id="{{ program_id }}" id="program-detail-page">
+    <article class="panel card-panel">
+        <div id="program-hero">
+            <p class="empty-text">正在加载项目详情...</p>
+        </div>
+    </article>
+
+    <div class="detail-grid">
+        <article class="panel card-panel">
+            <div class="section-title-row">
+                <h2>与当前考生的匹配分析</h2>
+                <span class="helper-text">默认使用最新考生记录</span>
+            </div>
+            <div id="analysis-panel">
+                <p class="empty-text">正在分析...</p>
+            </div>
+        </article>
+
+        <article class="panel card-panel">
+            <div class="section-title-row">
+                <h2>项目完整信息</h2>
+            </div>
+            <div id="program-fields" class="info-grid">
+                <p class="empty-text">正在加载...</p>
+            </div>
+        </article>
+    </div>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>专业列表</h2>
+        </div>
+        <div id="major-list" class="stack-list">
+            <p class="empty-text">正在加载专业数据...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>录取分数记录</h2>
+        </div>
+        <div class="table-wrapper">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>年份</th>
+                        <th>省份</th>
+                        <th>批次</th>
+                        <th>最低分</th>
+                        <th>平均分</th>
+                        <th>最低位次</th>
+                        <th>录取人数</th>
+                    </tr>
+                </thead>
+                <tbody id="score-table-body">
+                    <tr>
+                        <td colspan="7" class="table-empty">正在加载分数数据...</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </article>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='common.js') }}"></script>
+<script src="{{ url_for('static', filename='program_detail.js') }}"></script>
+{% endblock %}

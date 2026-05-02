@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="container page-intro">
+    <div>
+        <p class="eyebrow">数据统计</p>
+        <h1>项目分布统计</h1>
+        <p class="intro-text">从基础结构、录取分数分布、年度趋势和概率等级分布四个角度观察当前数据库结构。</p>
+    </div>
+    <div class="intro-badge">Chart.js 响应式图表</div>
+</section>
+
+<section class="container stats-grid">
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>项目按省份分布</h2>
+        </div>
+        <div id="province-chart" class="chart-list">
+            <p class="empty-text">正在加载统计数据...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>项目按合作国家分布</h2>
+        </div>
+        <div id="country-chart" class="chart-list">
+            <p class="empty-text">正在加载统计数据...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>项目按院校层次分布</h2>
+        </div>
+        <div id="tier-chart" class="chart-list">
+            <p class="empty-text">正在加载统计数据...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>学费分布区间统计</h2>
+        </div>
+        <div id="tuition-chart" class="chart-list">
+            <p class="empty-text">正在加载统计数据...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel stats-wide-card">
+        <div class="section-title-row">
+            <h2>专业学科门类分布</h2>
+        </div>
+        <div id="category-chart" class="chart-list">
+            <p class="empty-text">正在加载统计数据...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>录取分数分布图</h2>
+        </div>
+        <div class="canvas-panel">
+            <canvas id="score-distribution-chart"></canvas>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>概率分布图</h2>
+        </div>
+        <div class="canvas-panel">
+            <canvas id="probability-summary-chart"></canvas>
+        </div>
+    </article>
+
+    <article class="panel card-panel stats-wide-card">
+        <div class="section-title-row">
+            <h2>近三年整体录取线趋势</h2>
+        </div>
+        <div class="canvas-panel canvas-panel-wide">
+            <canvas id="yearly-trend-chart"></canvas>
+        </div>
+    </article>
+
+    <article class="panel card-panel stats-wide-card">
+        <div class="section-title-row">
+            <h2>各分数段年度变化趋势</h2>
+        </div>
+        <div class="canvas-panel canvas-panel-wide">
+            <canvas id="score-band-trend-chart"></canvas>
+        </div>
+    </article>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='common.js') }}"></script>
+<script src="{{ url_for('static', filename='stats.js') }}"></script>
+{% endblock %}

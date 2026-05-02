@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="container page-intro">
+    <div>
+        <p class="eyebrow">本地 Web 界面</p>
+        <h1>筛选仪表板</h1>
+        <p class="intro-text">
+            基于当前考生分数区间、选科组合、省份偏好与学费上限，快速筛选中外合作办学项目。
+        </p>
+    </div>
+    <div class="intro-badge">本页支持 AJAX 动态筛选</div>
+</section>
+
+<section class="container dashboard-grid">
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>当前考生</h2>
+            <a class="text-link" href="{{ url_for('students_page') }}">去管理</a>
+        </div>
+        <div id="current-student-card" class="student-card">
+            <p class="empty-text">正在加载考生信息...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>数据概览</h2>
+            <a class="text-link" href="{{ url_for('stats_page') }}">查看统计</a>
+        </div>
+        <div id="overview-cards" class="overview-grid">
+            <div class="overview-item">
+                <span class="overview-label">项目总数</span>
+                <strong id="program-count">--</strong>
+            </div>
+            <div class="overview-item">
+                <span class="overview-label">专业总数</span>
+                <strong id="major-count">--</strong>
+            </div>
+            <div class="overview-item">
+                <span class="overview-label">分数记录</span>
+                <strong id="score-count">--</strong>
+            </div>
+        </div>
+    </article>
+</section>
+
+<section class="container">
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>筛选控制面板</h2>
+            <span class="helper-text">默认会读取当前考生配置作为初始值</span>
+        </div>
+
+        <form id="filter-form" class="filter-form">
+            <div class="form-grid two-columns">
+                <label class="field">
+                    <span>预估最低分</span>
+                    <input id="estimated-min" name="estimated_min" type="number" min="0" placeholder="例如 550">
+                </label>
+                <label class="field">
+                    <span>预估最高分</span>
+                    <input id="estimated-max" name="estimated_max" type="number" min="0" placeholder="例如 600">
+                </label>
+            </div>
+
+            <div class="field">
+                <span>选考科目</span>
+                <div id="subject-options" class="checkbox-grid"></div>
+            </div>
+
+            <div class="field">
+                <span>省份偏好</span>
+                <div id="province-options" class="checkbox-grid"></div>
+                <p class="helper-text">不勾选表示全国范围</p>
+            </div>
+
+            <div class="form-grid two-columns">
+                <label class="field">
+                    <span>最高学费（元/年）</span>
+                    <input id="max-tuition" name="max_tuition" type="number" min="0" placeholder="不填表示不限">
+                </label>
+                <div class="field">
+                    <span>匹配类型</span>
+                    <div id="match-type-options" class="checkbox-grid compact-grid"></div>
+                </div>
+            </div>
+
+            <div class="action-row">
+                <button id="filter-submit" class="primary-button" type="submit">开始筛选</button>
+                <button id="filter-reset" class="ghost-button" type="button">恢复当前考生默认值</button>
+            </div>
+        </form>
+    </article>
+</section>
+
+<section class="container">
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>筛选结果</h2>
+            <span id="result-summary" class="helper-text">点击“开始筛选”后显示结果</span>
+        </div>
+        <div id="result-groups" class="result-groups">
+            <p class="empty-text">当前尚未执行筛选。</p>
+        </div>
+    </article>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='common.js') }}"></script>
+<script src="{{ url_for('static', filename='dashboard.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="container page-intro">
+    <div>
+        <p class="eyebrow">考生管理</p>
+        <h1>考生列表与模拟档案</h1>
+        <p class="intro-text">支持查看全部考生、编辑已有档案，以及添加新的分数模拟方案。</p>
+    </div>
+    <div class="intro-badge">支持多考生对比准备</div>
+</section>
+
+<section class="container student-page-grid">
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2>考生列表</h2>
+            <span class="helper-text">最新创建的考生会出现在最前面</span>
+        </div>
+        <div id="student-list" class="stack-list">
+            <p class="empty-text">正在加载考生列表...</p>
+        </div>
+    </article>
+
+    <article class="panel card-panel">
+        <div class="section-title-row">
+            <h2 id="student-form-title">新增考生</h2>
+            <span class="helper-text">可用于模拟不同分数段的筛选结果</span>
+        </div>
+        <form id="student-form" class="filter-form">
+            <input id="student-id" type="hidden">
+
+            <div class="form-grid two-columns">
+                <label class="field">
+                    <span>考生姓名</span>
+                    <input id="student-name" type="text" placeholder="请输入考生姓名">
+                </label>
+                <label class="field">
+                    <span>外语语种</span>
+                    <input id="student-language" type="text" placeholder="例如 英语">
+                </label>
+            </div>
+
+            <div class="form-grid two-columns">
+                <label class="field">
+                    <span>预估最低分</span>
+                    <input id="student-estimated-min" type="number" min="0" placeholder="例如 550">
+                </label>
+                <label class="field">
+                    <span>预估最高分</span>
+                    <input id="student-estimated-max" type="number" min="0" placeholder="例如 600">
+                </label>
+            </div>
+
+            <div class="field">
+                <span>选考科目</span>
+                <div id="student-subject-options" class="checkbox-grid"></div>
+            </div>
+
+            <div class="field">
+                <span>偏好省份</span>
+                <div id="student-province-options" class="checkbox-grid"></div>
+                <p class="helper-text">不选择表示全国范围</p>
+            </div>
+
+            <label class="field">
+                <span>最高学费（元/年）</span>
+                <input id="student-max-tuition" type="number" min="0" placeholder="不填表示不限">
+            </label>
+
+            <div class="action-row">
+                <button id="student-submit" class="primary-button" type="submit">保存考生信息</button>
+                <button id="student-reset" class="ghost-button" type="button">清空表单</button>
+            </div>
+        </form>
+    </article>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='common.js') }}"></script>
+<script src="{{ url_for('static', filename='students.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ page_title }} - 高考报名辅助系统</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <!-- 顶部导航栏用于在四个页面之间快速切换，保证桌面和手机访问时都有统一入口。 -->
+    <header class="site-header">
+        <div class="container header-inner">
+            <a class="brand" href="{{ url_for('index') }}">
+                <span class="brand-kicker">Gaokao Helper</span>
+                <span class="brand-title">高考报名辅助系统</span>
+            </a>
+            <nav class="main-nav">
+                <a href="{{ url_for('index') }}">筛选仪表板</a>
+                <a href="{{ url_for('probability_page') }}">录取概率分析</a>
+                <a href="{{ url_for('students_page') }}">考生管理</a>
+                <a href="{{ url_for('stats_page') }}">数据统计</a>
+            </nav>
+        </div>
+    </header>
+
+    <!-- 主内容区由各页面模板自行填充。 -->
+    <main class="page-shell">
+        {% block content %}{% endblock %}
+    </main>
+
+    <!-- 统一的提示条用于展示接口请求成功或失败信息。 -->
+    <div id="toast" class="toast" aria-live="polite"></div>
+
+    {% block scripts %}{% endblock %}
+</body>
+</html>
