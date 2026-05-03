@@ -5,9 +5,16 @@
 并使用 python-docx 生成可直接打印分享的 Word 文档。
 """
 
+import argparse
+import copy
 import os
 import sys
 from typing import Iterable, List, Optional, Sequence
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - depends on local environment
+    yaml = None
 
 from docx import Document
 from docx.enum.section import WD_ORIENT
@@ -29,37 +36,368 @@ from backend.database import get_connection
 
 # Word 报告输出路径。
 REPORT_PATH = os.path.join(BASE_DIR, "docs", "推荐报告.docx")
+DEFAULT_CONFIG_PATH = os.path.join(BASE_DIR, "config", "report_config.yaml")
+
+DEFAULT_REPORT_CONFIG = {
+    "report": {
+        "title": "2025年北京高考中外合办项目志愿推荐报告（第十一期数据版）",
+        "description": "基于物化生组合考生550-600分",
+    },
+    "student": {
+        "subjects": ["物理", "化学", "生物"],
+        "score_range": "550-600分",
+        "language": "英语",
+        "province": "北京",
+    },
+    "filter": {
+        "min_score": 500,
+        "max_score": 600,
+        "excluded_provinces": [
+            "河南",
+            "河南省",
+            "安徽",
+            "安徽省",
+            "黑龙江",
+            "黑龙江省",
+            "吉林",
+            "吉林省",
+            "辽宁",
+            "辽宁省",
+            "山西",
+            "山西省",
+            "河北",
+            "河北省",
+            "广西",
+            "广西省",
+            "广西壮族自治区",
+        ],
+        "excluded_school_keywords": [
+            "河南",
+            "中原工学院",
+            "安徽",
+            "合肥工业大学",
+            "哈尔滨",
+            "东北",
+            "吉林",
+            "长春",
+            "大连",
+            "辽宁",
+            "沈阳",
+            "锦州",
+            "山西",
+            "河北",
+            "广西",
+            "传媒",
+            "艺术",
+            "音乐学院",
+            "美术学院",
+        ],
+    },
+}
 
 # 本期固定考生画像，用于报告说明和选科匹配。
+STUDENT_SUBJECT_LIST = ["物理", "化学", "生物"]
 STUDENT_SUBJECTS = {"物理", "化学", "生物"}
 STUDENT_SCORE_RANGE = "550-600分"
 STUDENT_LANGUAGE = "英语"
 STUDENT_PROVINCE = "北京"
+
+# 本期明确排除的办学所在地。
+EXCLUDED_PROVINCES = {
+    "河南",
+    "河南省",
+    "安徽",
+    "安徽省",
+    "黑龙江",
+    "黑龙江省",
+    "吉林",
+    "吉林省",
+    "辽宁",
+    "辽宁省",
+    "山西",
+    "山西省",
+    "河北",
+    "河北省",
+    "广西",
+    "广西省",
+    "广西壮族自治区",
+}
+
+# 本期明确排除的院校名称关键词。部分数据库记录的 province 字段是投档省份口径，
+# 因此地区排除也需要同时看项目名称和中方院校名称。
+EXCLUDED_SCHOOL_KEYWORDS = (
+    "河南",
+    "中原工学院",
+    "安徽",
+    "合肥工业大学",
+    "哈尔滨",
+    "东北",
+    "吉林",
+    "长春",
+    "大连",
+    "辽宁",
+    "沈阳",
+    "锦州",
+    "山西",
+    "河北",
+    "广西",
+    "传媒",
+    "艺术",
+    "音乐学院",
+    "美术学院",
+)
+REPORT_TITLE = DEFAULT_REPORT_CONFIG["report"]["title"]
+REPORT_DESCRIPTION = DEFAULT_REPORT_CONFIG["report"]["description"]
+FILTER_MIN_SCORE = DEFAULT_REPORT_CONFIG["filter"]["min_score"]
+FILTER_MAX_SCORE = DEFAULT_REPORT_CONFIG["filter"]["max_score"]
 
 # 报告各表格的统一字段顺序。
 STANDARD_HEADERS = [
     "项目名称",
     "中方院校",
     "外方院校",
-    "合作国家",
-    "独立法人",
-    "学费",
-    "分数",
     "层次",
+    "独立法人",
+    "分数",
+    "学费",
+    "可报专业",
+    "选科要求",
 ]
 
-# 重点关注表格需要额外说明往年分数对应年份。
+# 重点关注表格使用同一套 9 列表头，往年分数对应年份合并显示在“分数”列。
 HISTORICAL_HEADERS = [
     "项目名称",
     "中方院校",
     "外方院校",
-    "合作国家",
-    "独立法人",
-    "学费",
-    "往年分数",
-    "年份",
     "层次",
+    "独立法人",
+    "分数",
+    "学费",
+    "可报专业",
+    "选科要求",
 ]
+
+
+def parse_csv_values(value: Optional[str]) -> Optional[List[str]]:
+    """
+    将 CLI 中的逗号分隔参数转换为列表。
+    """
+
+    if value is None:
+        return None
+    return [item.strip() for item in value.split(",") if item and item.strip()]
+
+
+def merge_config(base: dict, override: dict) -> dict:
+    """
+    递归合并配置字典，后者覆盖前者。
+    """
+
+    merged = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = merge_config(merged[key], value)
+        elif value is not None:
+            merged[key] = value
+    return merged
+
+
+def load_yaml_config(config_path: str) -> dict:
+    """
+    从 YAML 文件读取配置；文件不存在时只警告，不中断报告生成。
+    """
+
+    if not os.path.exists(config_path):
+        print(f"警告：配置文件不存在，使用默认配置：{config_path}")
+        return {}
+    if yaml is None:
+        print("警告：未安装 PyYAML，无法读取 YAML 配置文件，使用默认配置。")
+        return {}
+
+    with open(config_path, "r", encoding="utf-8") as file:
+        loaded = yaml.safe_load(file) or {}
+    if not isinstance(loaded, dict):
+        print(f"警告：配置文件内容不是 YAML 字典，使用默认配置：{config_path}")
+        return {}
+    return loaded
+
+
+def expand_province_names(provinces: Sequence[str]) -> List[str]:
+    """
+    补齐省、自治区常见全称，保证“河北”也会排除“河北省”。
+    """
+
+    autonomous_regions = {
+        "广西": "广西壮族自治区",
+        "内蒙古": "内蒙古自治区",
+        "宁夏": "宁夏回族自治区",
+        "新疆": "新疆维吾尔自治区",
+        "西藏": "西藏自治区",
+    }
+    direct_admin_cities = {"北京", "天津", "上海", "重庆"}
+
+    expanded = set()
+    for province in provinces:
+        if not province:
+            continue
+        name = str(province).strip()
+        if not name:
+            continue
+        expanded.add(name)
+
+        short_name = name
+        for suffix in ("维吾尔自治区", "壮族自治区", "回族自治区", "自治区", "省", "市"):
+            if short_name.endswith(suffix):
+                short_name = short_name[: -len(suffix)]
+                break
+
+        if short_name:
+            expanded.add(short_name)
+            if short_name in autonomous_regions:
+                expanded.add(autonomous_regions[short_name])
+            elif short_name in direct_admin_cities:
+                expanded.add(f"{short_name}市")
+            else:
+                expanded.add(f"{short_name}省")
+
+    return sorted(expanded)
+
+
+def normalize_config(config: dict) -> dict:
+    """
+    规范化配置类型，便于后续统一使用。
+    """
+
+    normalized = merge_config(DEFAULT_REPORT_CONFIG, config)
+    student = normalized["student"]
+    filters = normalized["filter"]
+
+    student["subjects"] = [str(item).strip() for item in student.get("subjects", []) if str(item).strip()]
+    filters["excluded_provinces"] = expand_province_names(filters.get("excluded_provinces", []))
+    filters["excluded_school_keywords"] = [
+        str(item).strip()
+        for item in filters.get("excluded_school_keywords", [])
+        if str(item).strip()
+    ]
+
+    for key in ("min_score", "max_score"):
+        value = filters.get(key)
+        filters[key] = int(value) if value is not None else None
+
+    return normalized
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """
+    创建报告生成脚本的命令行参数解析器。
+    """
+
+    parser = argparse.ArgumentParser(description="生成北京高考中外合办项目 Word 推荐报告")
+    parser.add_argument("--config", default=DEFAULT_CONFIG_PATH, help="YAML 配置文件路径")
+    parser.add_argument("--output", help="输出 Word 文件路径")
+    parser.add_argument("--title", help="报告标题")
+    parser.add_argument("--description", help="报告说明")
+    parser.add_argument("--student-subjects", help="考生选科，逗号分隔，例如：物理,化学")
+    parser.add_argument("--student-score-range", help="考生分数段说明，例如：550-600分")
+    parser.add_argument("--student-language", help="考生外语语种")
+    parser.add_argument("--student-province", help="考生省份")
+    parser.add_argument("--min-score", type=int, help="最低分下限")
+    parser.add_argument("--max-score", type=int, help="最低分上限")
+    parser.add_argument("--exclude-provinces", help="排除省份，逗号分隔")
+    parser.add_argument("--exclude-school-keywords", help="排除院校关键词，逗号分隔")
+    parser.add_argument("--include-school-keywords", help="从排除关键词中移除指定关键词，逗号分隔")
+    parser.add_argument("--print-config", action="store_true", help="打印当前生效配置摘要")
+    return parser
+
+
+def apply_cli_overrides(config: dict, args: argparse.Namespace) -> dict:
+    """
+    将 CLI 参数覆盖到配置中。
+    """
+
+    overrides = {"report": {}, "student": {}, "filter": {}}
+    if args.title is not None:
+        overrides["report"]["title"] = args.title
+    if args.description is not None:
+        overrides["report"]["description"] = args.description
+    if args.student_subjects is not None:
+        overrides["student"]["subjects"] = parse_csv_values(args.student_subjects)
+    if args.student_score_range is not None:
+        overrides["student"]["score_range"] = args.student_score_range
+    if args.student_language is not None:
+        overrides["student"]["language"] = args.student_language
+    if args.student_province is not None:
+        overrides["student"]["province"] = args.student_province
+    if args.min_score is not None:
+        overrides["filter"]["min_score"] = args.min_score
+    if args.max_score is not None:
+        overrides["filter"]["max_score"] = args.max_score
+    if args.exclude_provinces is not None:
+        overrides["filter"]["excluded_provinces"] = parse_csv_values(args.exclude_provinces)
+    if args.exclude_school_keywords is not None:
+        overrides["filter"]["excluded_school_keywords"] = parse_csv_values(args.exclude_school_keywords)
+
+    merged = merge_config(config, overrides)
+    if args.include_school_keywords is not None:
+        included_keywords = set(parse_csv_values(args.include_school_keywords) or [])
+        merged["filter"]["excluded_school_keywords"] = [
+            keyword
+            for keyword in merged["filter"].get("excluded_school_keywords", [])
+            if keyword not in included_keywords
+        ]
+    return merged
+
+
+def set_runtime_config(config: dict, output_path: Optional[str] = None) -> None:
+    """
+    将生效配置写回脚本原有全局变量，保持现有函数读取方式兼容。
+    """
+
+    global REPORT_PATH
+    global REPORT_TITLE
+    global REPORT_DESCRIPTION
+    global STUDENT_SUBJECT_LIST
+    global STUDENT_SUBJECTS
+    global STUDENT_SCORE_RANGE
+    global STUDENT_LANGUAGE
+    global STUDENT_PROVINCE
+    global EXCLUDED_PROVINCES
+    global EXCLUDED_SCHOOL_KEYWORDS
+    global FILTER_MIN_SCORE
+    global FILTER_MAX_SCORE
+
+    report = config["report"]
+    student = config["student"]
+    filters = config["filter"]
+
+    if output_path:
+        REPORT_PATH = output_path if os.path.isabs(output_path) else os.path.join(BASE_DIR, output_path)
+    REPORT_TITLE = report["title"]
+    REPORT_DESCRIPTION = report["description"]
+    STUDENT_SUBJECT_LIST = student["subjects"]
+    STUDENT_SUBJECTS = set(STUDENT_SUBJECT_LIST)
+    STUDENT_SCORE_RANGE = student["score_range"]
+    STUDENT_LANGUAGE = student["language"]
+    STUDENT_PROVINCE = student["province"]
+    EXCLUDED_PROVINCES = set(filters["excluded_provinces"])
+    EXCLUDED_SCHOOL_KEYWORDS = tuple(filters["excluded_school_keywords"])
+    FILTER_MIN_SCORE = filters["min_score"]
+    FILTER_MAX_SCORE = filters["max_score"]
+
+
+def print_config_summary(config: dict) -> None:
+    """
+    打印当前生效配置摘要，方便核对 CLI 覆盖结果。
+    """
+
+    print("当前生效配置：")
+    print(f"- 报告标题：{config['report']['title']}")
+    print(f"- 报告说明：{config['report']['description']}")
+    print(f"- 考生画像：{config['student']['province']} / {config['student']['score_range']} / "
+          f"{'、'.join(config['student']['subjects'])} / {config['student']['language']}")
+    print(f"- 分数范围：{config['filter']['min_score']}-{config['filter']['max_score']}")
+    print(f"- 排除省份：{', '.join(config['filter']['excluded_provinces'])}")
+    print(f"- 排除院校关键词：{', '.join(config['filter']['excluded_school_keywords'])}")
 
 
 def set_cell_shading(cell, fill: str) -> None:
@@ -81,7 +419,7 @@ def set_cell_shading(cell, fill: str) -> None:
     tc_pr.append(shading)
 
 
-def set_cell_text(cell, text: object, bold: bool = False) -> None:
+def set_cell_text(cell, text: object, bold: bool = False, font_size: int = 8) -> None:
     """
     写入单元格文本并统一设置中文字体。
 
@@ -89,6 +427,7 @@ def set_cell_text(cell, text: object, bold: bool = False) -> None:
     - cell: python-docx 的单元格对象。
     - text: 要写入的文本或数值，None 会被转换为空字符串。
     - bold: 是否加粗显示。
+    - font_size: 字号，9 列推荐表默认使用 7pt 提高横向容纳能力。
 
     关键逻辑说明：
     - 数据库中部分字段允许为空，报告中统一显示为空白，避免出现 Python 的 None 文本。
@@ -103,7 +442,7 @@ def set_cell_text(cell, text: object, bold: bool = False) -> None:
             run.bold = bold
             run.font.name = "Microsoft YaHei"
             run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
-            run.font.size = Pt(8)
+            run.font.size = Pt(font_size)
 
 
 def format_tuition(value: Optional[int]) -> str:
@@ -132,14 +471,15 @@ def normalize_level(tier: Optional[str], is_independent: int) -> str:
     - is_independent: programs.is_independent 标记。
 
     返回值说明：
-    - 独立法人优先显示“独立法人”。
+    - 独立法人优先显示"独立法人"。
     - 985、211 保持原样。
-    - 其他空值或未知值统一显示“普通本科”。
+    - 双一流单独显示"双一流"。
+    - 其他空值或未知值统一显示"普通本科"。
     """
 
     if is_independent:
         return "独立法人"
-    if tier in {"985", "211"}:
+    if tier in {"985", "211", "双一流"}:
         return tier
     if tier and tier.strip():
         return tier.strip()
@@ -197,8 +537,8 @@ def is_subject_requirement_matched(requirement_text: Optional[str]) -> bool:
 
     关键逻辑说明：
     - 空值或“不限”视为匹配。
-    - 多个科目要求按“考生选科覆盖全部要求科目”处理，例如“物理,化学”可被物化生覆盖。
-    - 数据中若出现“数学”“历史”“政治”“工作经验”等不属于选考科目的要求，则不视为匹配。
+    - 多个科目要求只要命中考生选科中的一项即视为匹配，例如“物理,数学”可被物化生覆盖。
+    - 数据中若只出现“历史”“政治”“工作经验”等不属于考生选科的要求，则不视为匹配。
     """
 
     subjects = parse_subject_requirements(requirement_text)
@@ -206,7 +546,19 @@ def is_subject_requirement_matched(requirement_text: Optional[str]) -> bool:
         return True
     if "不限" in subjects:
         return True
-    return set(subjects).issubset(STUDENT_SUBJECTS)
+    return bool(set(subjects) & STUDENT_SUBJECTS)
+
+
+def register_subject_match_function(connection) -> None:
+    """
+    将现有 Python 选科匹配逻辑注册到 SQLite，供专业聚合查询复用。
+    """
+
+    connection.create_function(
+        "subject_requirement_matched",
+        1,
+        lambda requirement_text: 1 if is_subject_requirement_matched(requirement_text) else 0,
+    )
 
 
 def fetch_matching_program_ids(connection) -> set:
@@ -265,6 +617,38 @@ def filter_rows_by_subject(rows: Iterable[object], matching_ids: set) -> List[ob
     return [row for row in rows if row["id"] in matching_ids]
 
 
+def build_exclusion_sql(alias: str = "p") -> str:
+    """
+    生成本期地区和传媒艺术类院校排除条件。
+
+    参数说明：
+    - alias: programs 表在 SQL 中使用的别名。
+
+    返回值说明：
+    - 返回可直接拼入 WHERE 子句的 SQL 片段。
+    """
+
+    exclusion_conditions = []
+
+    def sql_quote(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    if EXCLUDED_PROVINCES:
+        province_placeholders = ", ".join(sql_quote(province) for province in sorted(EXCLUDED_PROVINCES))
+        exclusion_conditions.append(f"AND (COALESCE({alias}.province, '') NOT IN ({province_placeholders}))")
+
+    school_fields = [f"{alias}.name", f"{alias}.chinese_partner"]
+    keyword_conditions = []
+    for field in school_fields:
+        for keyword in EXCLUDED_SCHOOL_KEYWORDS:
+            escaped_keyword = keyword.replace("'", "''")
+            keyword_conditions.append(f"COALESCE({field}, '') LIKE '%{escaped_keyword}%'")
+    if keyword_conditions:
+        exclusion_conditions.append(f"AND NOT ({' OR '.join(keyword_conditions)})")
+
+    return "\n                ".join(exclusion_conditions)
+
+
 def fetch_2025_rows(connection, min_score: Optional[int], max_score: Optional[int]) -> List[object]:
     """
     查询 2025 年北京有分数的推荐项目。
@@ -282,18 +666,40 @@ def fetch_2025_rows(connection, min_score: Optional[int], max_score: Optional[in
     - 使用 MIN(s.min_score) 消除同项目多个专业组记录造成的重复行。
     """
 
-    score_conditions = ["s.year = 2025", "s.province = '北京'", "s.min_score IS NOT NULL"]
+    score_conditions = ["report_score IS NOT NULL"]
     parameters: List[int] = []
 
     if min_score is not None:
-        score_conditions.append("s.min_score >= ?")
+        score_conditions.append("report_score >= ?")
         parameters.append(min_score)
     if max_score is not None:
-        score_conditions.append("s.min_score <= ?")
+        score_conditions.append("report_score <= ?")
         parameters.append(max_score)
 
     rows = connection.execute(
         f"""
+        WITH score_summary AS (
+            SELECT
+                program_id,
+                MIN(min_score) AS report_score
+            FROM admission_scores
+            WHERE year = 2025
+                AND province = '北京'
+                AND min_score IS NOT NULL
+            GROUP BY program_id
+        ),
+        matched_major_summary AS (
+            SELECT
+                m.program_id,
+                GROUP_CONCAT(m.name, '、') AS matched_majors,
+                GROUP_CONCAT(
+                    COALESCE(NULLIF(TRIM(m.subject_requirements), ''), '不限'),
+                    '、'
+                ) AS requirements
+            FROM majors m
+            WHERE subject_requirement_matched(m.subject_requirements) = 1
+            GROUP BY m.program_id
+        )
         SELECT
             p.id,
             p.name,
@@ -303,13 +709,16 @@ def fetch_2025_rows(connection, min_score: Optional[int], max_score: Optional[in
             p.is_independent,
             p.tuition,
             p.tier,
-            MIN(s.min_score) AS report_score
+            ss.report_score AS report_score,
+            COALESCE(mms.matched_majors, '') AS matched_majors,
+            COALESCE(mms.requirements, '') AS requirements
         FROM programs p
-        JOIN admission_scores s ON s.program_id = p.id
+        JOIN score_summary ss ON ss.program_id = p.id
+        LEFT JOIN matched_major_summary mms ON mms.program_id = p.id
         WHERE
             {' AND '.join(score_conditions)}
             AND (p.program_type IS NULL OR p.program_type = '计划内本科' OR p.program_type NOT IN ('硕士'))
-        GROUP BY p.id
+            {build_exclusion_sql('p')}
         ORDER BY report_score ASC, p.is_independent DESC, p.name ASC
         """,
         parameters,
@@ -317,7 +726,7 @@ def fetch_2025_rows(connection, min_score: Optional[int], max_score: Optional[in
     return rows
 
 
-def fetch_historical_attention_rows(connection) -> List[object]:
+def fetch_historical_attention_rows(connection, min_score: Optional[int], max_score: Optional[int]) -> List[object]:
     """
     查询暂无 2025 年北京分数但有往年参考分的重点关注项目。
 
@@ -332,9 +741,30 @@ def fetch_historical_attention_rows(connection) -> List[object]:
     - ROW_NUMBER 按年份倒序、分数升序选取代表性记录，避免同项目往年多条分数重复展示。
     """
 
+    score_conditions = []
+    parameters: List[int] = []
+    if min_score is not None:
+        score_conditions.append("s.min_score >= ?")
+        parameters.append(min_score)
+    if max_score is not None:
+        score_conditions.append("s.min_score <= ?")
+        parameters.append(max_score)
+
     rows = connection.execute(
-        """
-        WITH ranked_scores AS (
+        f"""
+        WITH matched_major_summary AS (
+            SELECT
+                m.program_id,
+                GROUP_CONCAT(m.name, '、') AS matched_majors,
+                GROUP_CONCAT(
+                    COALESCE(NULLIF(TRIM(m.subject_requirements), ''), '不限'),
+                    '、'
+                ) AS requirements
+            FROM majors m
+            WHERE subject_requirement_matched(m.subject_requirements) = 1
+            GROUP BY m.program_id
+        ),
+        ranked_scores AS (
             SELECT
                 p.id,
                 p.name,
@@ -346,17 +776,22 @@ def fetch_historical_attention_rows(connection) -> List[object]:
                 p.tier,
                 s.year AS score_year,
                 s.min_score AS report_score,
+                COALESCE(mms.matched_majors, '') AS matched_majors,
+                COALESCE(mms.requirements, '') AS requirements,
                 ROW_NUMBER() OVER (
                     PARTITION BY p.id
                     ORDER BY s.year DESC, s.min_score ASC
                 ) AS row_number
             FROM programs p
             JOIN admission_scores s ON s.program_id = p.id
+            LEFT JOIN matched_major_summary mms ON mms.program_id = p.id
             WHERE
                 s.province = '北京'
                 AND s.year < 2025
-                AND s.min_score BETWEEN 550 AND 600
+                AND s.min_score IS NOT NULL
+                {"AND " + " AND ".join(score_conditions) if score_conditions else ""}
                 AND (p.program_type IS NULL OR p.program_type = '计划内本科' OR p.program_type NOT IN ('硕士'))
+                {build_exclusion_sql('p')}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM admission_scores s2025
@@ -372,6 +807,8 @@ def fetch_historical_attention_rows(connection) -> List[object]:
         WHERE row_number = 1
         ORDER BY report_score ASC, score_year DESC, name ASC
         """
+        ,
+        parameters,
     ).fetchall()
     return rows
 
@@ -391,11 +828,12 @@ def build_standard_row(row: object) -> List[str]:
         row["name"],
         row["chinese_partner"],
         row["foreign_partner"],
-        row["partner_country"],
-        normalize_independent_mark(row["is_independent"]),
-        format_tuition(row["tuition"]),
-        str(row["report_score"]),
         normalize_level(row["tier"], row["is_independent"]),
+        normalize_independent_mark(row["is_independent"]),
+        str(row["report_score"]),
+        format_tuition(row["tuition"]),
+        row["matched_majors"],
+        row["requirements"],
     ]
 
 
@@ -414,12 +852,12 @@ def build_historical_row(row: object) -> List[str]:
         row["name"],
         row["chinese_partner"],
         row["foreign_partner"],
-        row["partner_country"],
-        normalize_independent_mark(row["is_independent"]),
-        format_tuition(row["tuition"]),
-        str(row["report_score"]),
-        str(row["score_year"]),
         normalize_level(row["tier"], row["is_independent"]),
+        normalize_independent_mark(row["is_independent"]),
+        f"{row['report_score']}（{row['score_year']}）",
+        format_tuition(row["tuition"]),
+        row["matched_majors"],
+        row["requirements"],
     ]
 
 
@@ -457,7 +895,7 @@ def add_title(document: Document) -> None:
     - document: python-docx 文档对象。
     """
 
-    title = document.add_heading("2025年北京高考中外合办项目志愿推荐报告", level=0)
+    title = document.add_heading(REPORT_TITLE, level=0)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     for run in title.runs:
         run.font.name = "Microsoft YaHei"
@@ -468,7 +906,8 @@ def add_title(document: Document) -> None:
     summary = document.add_paragraph()
     summary.alignment = WD_ALIGN_PARAGRAPH.CENTER
     summary.add_run(
-        f"考生画像：预估分数 {STUDENT_SCORE_RANGE}；选考科目 物理、化学、生物；"
+        f"{REPORT_DESCRIPTION}。考生画像：预估分数 {STUDENT_SCORE_RANGE}；"
+        f"选考科目 {'、'.join(STUDENT_SUBJECT_LIST)}；"
         f"外语 {STUDENT_LANGUAGE}；户籍 {STUDENT_PROVINCE}；不限制学费；全国范围择校。"
     )
 
@@ -513,20 +952,21 @@ def add_table(document: Document, headers: Sequence[str], rows: Sequence[Sequenc
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.style = "Table Grid"
     table.autofit = True
+    font_size = 7 if len(headers) >= 9 else 8
 
     for index, header in enumerate(headers):
         cell = table.rows[0].cells[index]
-        set_cell_text(cell, header, bold=True)
+        set_cell_text(cell, header, bold=True, font_size=font_size)
         set_cell_shading(cell, "D9EAF7")
 
     if rows:
         for row_index, row_data in enumerate(rows, start=1):
             for column_index, value in enumerate(row_data):
-                set_cell_text(table.rows[row_index].cells[column_index], value)
+                set_cell_text(table.rows[row_index].cells[column_index], value, font_size=font_size)
     else:
-        set_cell_text(table.rows[1].cells[0], "暂无匹配项目")
+        set_cell_text(table.rows[1].cells[0], "暂无匹配项目", font_size=font_size)
         for column_index in range(1, len(headers)):
-            set_cell_text(table.rows[1].cells[column_index], "")
+            set_cell_text(table.rows[1].cells[column_index], "", font_size=font_size)
 
     document.add_paragraph()
 
@@ -544,11 +984,21 @@ def add_appendix(document: Document, safe_count: int, sprint_count: int, histori
 
     add_section_heading(document, "四、数据附录", "本附录说明本报告的数据筛选条件和数据来源口径。")
 
+    safe_min = FILTER_MIN_SCORE
+    safe_max = min(FILTER_MAX_SCORE, 569) if FILTER_MAX_SCORE is not None else 569
+    sprint_min = max(FILTER_MIN_SCORE, 570) if FILTER_MIN_SCORE is not None else 570
+    sprint_max = FILTER_MAX_SCORE
+    score_range_text = (
+        f"{FILTER_MIN_SCORE if FILTER_MIN_SCORE is not None else '不限'}-"
+        f"{FILTER_MAX_SCORE if FILTER_MAX_SCORE is not None else '不限'}"
+    )
+
     appendix_items = [
         "筛选范围：数据库 programs 表中的非硕士项目，包含 program_type 为“计划内本科”、空值以及其他非“硕士”口径的本科项目。",
-        "地区与年份：稳妥、冲刺推荐使用 admission_scores 表中 year=2025 且 province='北京' 的最低录取分。",
-        "分数分组：稳妥推荐为 2025 年北京录取最低分低于 570 分；冲刺推荐为 570-600 分；重点关注为暂无 2025 年北京分数但 2022-2024 年存在 550-600 分记录。",
-        "选科口径：考生选科为物理、化学、生物；项目下至少一个专业要求为空、不限，或其要求科目可被物化生完全覆盖，即视为匹配。",
+        "地区与年份：稳妥、冲刺推荐使用 admission_scores 表中 year=2025 且 province='北京' 的项目最低录取分。",
+        f"分数分组：稳妥推荐为 2025 年北京录取最低分 {safe_min if safe_min is not None else '不限'}-{safe_max} 分；冲刺推荐为 {sprint_min}-{sprint_max if sprint_max is not None else '不限'} 分；重点关注为暂无 2025 年北京分数但往年存在 {score_range_text} 分记录。",
+        f"排除口径：剔除 2025 年北京最低分不在 {score_range_text} 分范围内的项目；剔除配置中的办学所在地和院校名称关键词命中的项目。",
+        f"选科口径：考生选科为{'、'.join(STUDENT_SUBJECT_LIST)}；项目下至少一个专业要求为空、不限，或其要求科目可被考生选科完全覆盖，即视为匹配。",
         "学费口径：学费直接读取 programs.tuition 字段；数据库为空时显示“未注明”。",
         "独立法人标记：读取 programs.is_independent 字段，独立法人项目在表格中以“⭐ 是”标记。",
         f"本次生成结果：稳妥推荐 {safe_count} 项，冲刺推荐 {sprint_count} 项，重点关注 {historical_count} 项。",
@@ -576,18 +1026,24 @@ def generate_report() -> None:
 
     connection = get_connection()
     try:
+        register_subject_match_function(connection)
         matching_program_ids = fetch_matching_program_ids(connection)
 
+        safe_min_score = FILTER_MIN_SCORE
+        safe_max_score = min(FILTER_MAX_SCORE, 569) if FILTER_MAX_SCORE is not None else 569
+        sprint_min_score = max(FILTER_MIN_SCORE, 570) if FILTER_MIN_SCORE is not None else 570
+        sprint_max_score = FILTER_MAX_SCORE
+
         safe_rows = filter_rows_by_subject(
-            fetch_2025_rows(connection, min_score=None, max_score=569),
+            fetch_2025_rows(connection, min_score=safe_min_score, max_score=safe_max_score),
             matching_program_ids,
         )
         sprint_rows = filter_rows_by_subject(
-            fetch_2025_rows(connection, min_score=570, max_score=600),
+            fetch_2025_rows(connection, min_score=sprint_min_score, max_score=sprint_max_score),
             matching_program_ids,
         )
         historical_rows = filter_rows_by_subject(
-            fetch_historical_attention_rows(connection),
+            fetch_historical_attention_rows(connection, min_score=FILTER_MIN_SCORE, max_score=FILTER_MAX_SCORE),
             matching_program_ids,
         )
     finally:
@@ -599,22 +1055,22 @@ def generate_report() -> None:
 
     add_section_heading(
         document,
-        "一、稳妥推荐（录取分 < 570分）",
-        "以下项目 2025 年北京录取最低分低于 570 分，且项目选科要求与物理、化学、生物匹配。",
+        f"一、稳妥推荐（录取分 < 570分且 ≥ {safe_min_score if safe_min_score is not None else '不限'}分）",
+        f"以下项目 2025 年北京录取最低分为 {safe_min_score if safe_min_score is not None else '不限'}-{safe_max_score} 分，已按配置剔除指定地区和院校关键词，且项目选科要求与考生选科匹配。",
     )
     add_table(document, STANDARD_HEADERS, [build_standard_row(row) for row in safe_rows])
 
     add_section_heading(
         document,
-        "二、冲刺推荐（录取分 570-600分）",
-        "以下项目 2025 年北京录取最低分位于 570-600 分区间，适合作为分数上沿和志愿梯度中的冲刺选择。",
+        f"二、冲刺推荐（录取分 {sprint_min_score}-{sprint_max_score if sprint_max_score is not None else '不限'}分）",
+        f"以下项目 2025 年北京录取最低分位于 {sprint_min_score}-{sprint_max_score if sprint_max_score is not None else '不限'} 分区间，适合作为分数上沿和志愿梯度中的冲刺选择。",
     )
     add_table(document, STANDARD_HEADERS, [build_standard_row(row) for row in sprint_rows])
 
     add_section_heading(
         document,
-        "三、重点关注推荐（暂无2025分数但有往年数据）",
-        "以下项目暂无 2025 年北京最低分记录，但往年北京最低分落在 550-600 分区间，建议后续继续跟踪招生简章和投档线更新。",
+        f"三、重点关注推荐（暂无2025分数但有往年数据，且{FILTER_MIN_SCORE if FILTER_MIN_SCORE is not None else '不限'}-{FILTER_MAX_SCORE if FILTER_MAX_SCORE is not None else '不限'}分范围）",
+        f"以下项目暂无 2025 年北京最低分记录，但往年北京最低分落在 {FILTER_MIN_SCORE if FILTER_MIN_SCORE is not None else '不限'}-{FILTER_MAX_SCORE if FILTER_MAX_SCORE is not None else '不限'} 分区间，建议后续继续跟踪招生简章和投档线更新。",
     )
     add_table(document, HISTORICAL_HEADERS, [build_historical_row(row) for row in historical_rows])
 
@@ -632,12 +1088,19 @@ def main() -> None:
     脚本入口函数。
 
     参数说明：
-    - 无。
+    - 支持通过 YAML 配置和 CLI 参数调整报告筛选规则。
 
     返回值说明：
     - 无。
     """
 
+    parser = build_arg_parser()
+    args = parser.parse_args()
+    yaml_config = load_yaml_config(args.config)
+    effective_config = normalize_config(apply_cli_overrides(merge_config(DEFAULT_REPORT_CONFIG, yaml_config), args))
+    set_runtime_config(effective_config, output_path=args.output)
+    if args.print_config:
+        print_config_summary(effective_config)
     generate_report()
 
 
