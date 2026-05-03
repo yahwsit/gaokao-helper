@@ -146,6 +146,7 @@ EXCLUDED_SCHOOL_KEYWORDS = (
     "音乐学院",
     "美术学院",
 )
+_EXCLUDED_MAJOR_KEYWORDS = ()
 REPORT_TITLE = DEFAULT_REPORT_CONFIG["report"]["title"]
 REPORT_DESCRIPTION = DEFAULT_REPORT_CONFIG["report"]["description"]
 FILTER_MIN_SCORE = DEFAULT_REPORT_CONFIG["filter"]["min_score"]
@@ -372,6 +373,7 @@ def set_runtime_config(config: dict, output_path: Optional[str] = None) -> None:
 
     if output_path:
         REPORT_PATH = output_path if os.path.isabs(output_path) else os.path.join(BASE_DIR, output_path)
+    global _EXCLUDED_MAJOR_KEYWORDS
     REPORT_TITLE = report["title"]
     REPORT_DESCRIPTION = report["description"]
     STUDENT_SUBJECT_LIST = student["subjects"]
@@ -380,7 +382,8 @@ def set_runtime_config(config: dict, output_path: Optional[str] = None) -> None:
     STUDENT_LANGUAGE = student["language"]
     STUDENT_PROVINCE = student["province"]
     EXCLUDED_PROVINCES = set(filters["excluded_provinces"])
-    EXCLUDED_SCHOOL_KEYWORDS = tuple(filters["excluded_school_keywords"])
+    _EXCLUDED_MAJOR_KEYWORDS = tuple(filters.get("excluded_major_keywords", []))
+    EXCLUDED_SCHOOL_KEYWORDS = tuple(filters.get("excluded_school_keywords", []))
     FILTER_MIN_SCORE = filters["min_score"]
     FILTER_MAX_SCORE = filters["max_score"]
 
@@ -549,6 +552,18 @@ def is_subject_requirement_matched(requirement_text: Optional[str]) -> bool:
     return bool(set(subjects) & STUDENT_SUBJECTS)
 
 
+def _is_major_excluded(major_name: str, excluded_keywords: tuple = ()) -> bool:
+    """
+    判断专业名称是否包含排除关键词。
+    """
+    if not major_name or not excluded_keywords:
+        return False
+    for keyword in excluded_keywords:
+        if keyword in major_name:
+            return True
+    return False
+
+
 def register_subject_match_function(connection) -> None:
     """
     将现有 Python 选科匹配逻辑注册到 SQLite，供专业聚合查询复用。
@@ -563,22 +578,22 @@ def register_subject_match_function(connection) -> None:
 
 def fetch_matching_program_ids(connection) -> set:
     """
-    读取选科匹配物化生的项目 ID。
+    读取选科匹配物化生且专业名称不含排除关键词的项目 ID。
 
     参数说明：
     - connection: SQLite 数据库连接。
 
     返回值说明：
-    - 返回符合选科要求的 program_id 集合。
+    - 返回符合选科要求且专业未被排除的 program_id 集合。
 
     关键逻辑说明：
     - 如果项目没有专业记录，说明数据库暂缺专业选科明细，本报告保守纳入。
-    - 如果项目存在专业记录，则只要有一个专业匹配物化生，就认为该项目可推荐。
+    - 如果项目存在专业记录，则只要有一个专业同时满足选科匹配且名称不含排除关键词，就认为该项目可推荐。
     """
 
     rows = connection.execute(
         """
-        SELECT p.id AS program_id, m.subject_requirements
+        SELECT p.id AS program_id, m.subject_requirements, m.name
         FROM programs p
         LEFT JOIN majors m ON m.program_id = p.id
         ORDER BY p.id, m.id
@@ -590,15 +605,23 @@ def fetch_matching_program_ids(connection) -> set:
         program_id = row["program_id"]
         program_requirements.setdefault(program_id, [])
         if row["subject_requirements"] is not None:
-            program_requirements[program_id].append(row["subject_requirements"])
+            program_requirements[program_id].append({
+                "requirements": row["subject_requirements"],
+                "name": row["name"] or "",
+            })
 
     matching_ids = set()
-    for program_id, requirements in program_requirements.items():
-        if not requirements:
+    for program_id, majors in program_requirements.items():
+        if not majors:
             matching_ids.add(program_id)
             continue
-        if any(is_subject_requirement_matched(text) for text in requirements):
+        for major in majors:
+            if not is_subject_requirement_matched(major["requirements"]):
+                continue
+            if _is_major_excluded(major["name"], _EXCLUDED_MAJOR_KEYWORDS):
+                continue
             matching_ids.add(program_id)
+            break
     return matching_ids
 
 
@@ -619,7 +642,7 @@ def filter_rows_by_subject(rows: Iterable[object], matching_ids: set) -> List[ob
 
 def build_exclusion_sql(alias: str = "p") -> str:
     """
-    生成本期地区和传媒艺术类院校排除条件。
+    生成本期地区和传媒艺术类院校排除条件，以及专业关键词排除条件。
 
     参数说明：
     - alias: programs 表在 SQL 中使用的别名。
@@ -645,6 +668,18 @@ def build_exclusion_sql(alias: str = "p") -> str:
             keyword_conditions.append(f"COALESCE({field}, '') LIKE '%{escaped_keyword}%'")
     if keyword_conditions:
         exclusion_conditions.append(f"AND NOT ({' OR '.join(keyword_conditions)})")
+
+    if _EXCLUDED_MAJOR_KEYWORDS:
+        major_clauses = []
+        for keyword in _EXCLUDED_MAJOR_KEYWORDS:
+            escaped_keyword = keyword.replace("'", "''")
+            major_clauses.append(f"m.name LIKE '%{escaped_keyword}%'")
+        exclusion_conditions.append(
+            f"AND NOT EXISTS ("
+            f"SELECT 1 FROM majors m WHERE m.program_id = {alias}.id "
+            f"AND ({' OR '.join(major_clauses)})"
+            f")"
+        )
 
     return "\n                ".join(exclusion_conditions)
 

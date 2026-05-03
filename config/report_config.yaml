@@ -29,6 +29,9 @@ filter:
     - "广西"
     - "广西省"
     - "广西壮族自治区"
+  excluded_major_keywords:
+    - "临床医学"
+    - "临床药学"
   excluded_school_keywords:
     - "河南"
     - "中原工学院"
