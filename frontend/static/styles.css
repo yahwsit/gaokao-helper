@@ -354,6 +354,14 @@ a {
     transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
 }
 
+.primary-button:disabled,
+.ghost-button:disabled {
+    cursor: not-allowed;
+    opacity: 0.58;
+    transform: none;
+    box-shadow: none;
+}
+
 .primary-button {
     color: #ffffff;
     background: linear-gradient(135deg, #3778c9, #2b5fa0);
@@ -365,8 +373,13 @@ a {
     background: rgba(49, 116, 199, 0.1);
 }
 
-.primary-button:hover,
-.ghost-button:hover {
+.compact-button {
+    padding: 9px 14px;
+    font-size: 14px;
+}
+
+.primary-button:not(:disabled):hover,
+.ghost-button:not(:disabled):hover {
     transform: translateY(-1px);
 }
 
@@ -396,6 +409,14 @@ a {
 .group-header h3 {
     margin: 0;
     font-size: 20px;
+}
+
+.result-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
 }
 
 .match-badge {
@@ -531,6 +552,54 @@ a {
 .data-table thead th {
     color: var(--primary-deep);
     background: rgba(49, 116, 199, 0.06);
+}
+
+.result-table {
+    min-width: 1120px;
+}
+
+.result-table th:nth-child(1),
+.result-table td:nth-child(1) {
+    width: 220px;
+}
+
+.result-table th:nth-child(8),
+.result-table td:nth-child(8) {
+    width: 220px;
+}
+
+.result-table th:nth-child(9),
+.result-table td:nth-child(9) {
+    width: 160px;
+}
+
+.result-table td {
+    vertical-align: top;
+    line-height: 1.55;
+}
+
+.table-link {
+    color: var(--primary-deep);
+    font-weight: 700;
+}
+
+.table-link:hover {
+    color: var(--primary-color);
+}
+
+.table-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 6px;
+    font-size: 12px;
+}
+
+.table-actions a {
+    color: var(--muted-color);
+}
+
+.table-actions a:hover {
+    color: var(--primary-color);
 }
 
 .chart-row {

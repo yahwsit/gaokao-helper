@@ -14,8 +14,11 @@
 const dashboardState = {
     currentStudent: null,
     subjectOptions: [],
-    provinces: []
+    provinces: [],
+    latestResultCount: 0
 };
+
+const LEVEL_FILTER_OPTIONS = ["985", "211", "双一流", "独立法人", "普通本科"];
 
 /**
  * 页面初始化入口。
@@ -56,6 +59,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 function bindDashboardEvents() {
     const form = document.getElementById("filter-form");
     const resetButton = document.getElementById("filter-reset");
+    const exportButton = document.getElementById("export-volunteer");
 
     form?.addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -65,6 +69,10 @@ function bindDashboardEvents() {
     resetButton?.addEventListener("click", () => {
         applyStudentDefaults(dashboardState.currentStudent);
         showToast("已恢复为当前考生默认配置。");
+    });
+
+    exportButton?.addEventListener("click", async () => {
+        await exportVolunteerDocument();
     });
 }
 
@@ -138,6 +146,12 @@ async function loadOptions() {
         ["稳妥", "冲刺", "保底", "无分数"],
         ["稳妥", "冲刺", "保底", "无分数"]
     );
+    renderCheckboxGroup(
+        document.getElementById("level-filter-options"),
+        "level_filters",
+        LEVEL_FILTER_OPTIONS,
+        LEVEL_FILTER_OPTIONS
+    );
 
     applyStudentDefaults(dashboardState.currentStudent);
 }
@@ -207,6 +221,12 @@ function applyStudentDefaults(student) {
         dashboardState.provinces,
         student?.preferred_provinces || []
     );
+    renderCheckboxGroup(
+        document.getElementById("level-filter-options"),
+        "level_filters",
+        LEVEL_FILTER_OPTIONS,
+        LEVEL_FILTER_OPTIONS
+    );
 }
 
 /**
@@ -225,7 +245,8 @@ function collectFilterPayload() {
         subjects: collectCheckedValues(document.getElementById("subject-options")),
         provinces: collectCheckedValues(document.getElementById("province-options")),
         max_tuition: document.getElementById("max-tuition").value,
-        match_types: collectCheckedValues(document.getElementById("match-type-options"))
+        match_types: collectCheckedValues(document.getElementById("match-type-options")),
+        level_filters: collectCheckedValues(document.getElementById("level-filter-options"))
     };
 }
 
@@ -241,9 +262,13 @@ function collectFilterPayload() {
 async function submitFilter() {
     const summary = document.getElementById("result-summary");
     const submitButton = document.getElementById("filter-submit");
+    const exportButton = document.getElementById("export-volunteer");
 
     summary.textContent = "正在执行筛选...";
     submitButton.disabled = true;
+    if (exportButton) {
+        exportButton.disabled = true;
+    }
 
     try {
         const data = await apiRequest("/api/filter", {
@@ -251,8 +276,13 @@ async function submitFilter() {
             body: JSON.stringify(collectFilterPayload())
         });
         renderFilterResults(data.grouped_results || {});
+        dashboardState.latestResultCount = data.total_count || 0;
         summary.textContent = `共找到 ${data.total_count} 个匹配项目`;
+        if (exportButton) {
+            exportButton.disabled = dashboardState.latestResultCount === 0;
+        }
     } catch (error) {
+        dashboardState.latestResultCount = 0;
         renderFilterResults({});
         summary.textContent = "筛选失败";
         showToast(error.message || "筛选失败。");
@@ -282,7 +312,7 @@ function renderFilterResults(groupedResults) {
 
     const sections = order.map((matchType) => {
         const items = groupedResults[matchType] || [];
-        const cards = items.map((item) => buildProgramCard(item)).join("");
+        const rows = items.map((item) => buildProgramCard(item)).join("");
         return `
             <section class="result-group">
                 <div class="group-header">
@@ -290,13 +320,39 @@ function renderFilterResults(groupedResults) {
                     <h3>${matchType}项目</h3>
                     <span class="helper-text">${items.length} 个</span>
                 </div>
-                ${items.length > 0 ? cards : `<p class="empty-text">当前筛选条件下暂无${matchType}项目。</p>`}
+                ${items.length > 0 ? buildResultTable(rows) : `<p class="empty-text">当前筛选条件下暂无${matchType}项目。</p>`}
             </section>
         `;
     });
 
     const hasAnyItem = order.some((matchType) => (groupedResults[matchType] || []).length > 0);
     container.innerHTML = hasAnyItem ? sections.join("") : `<p class="empty-text">当前条件下没有找到匹配项目。</p>`;
+}
+
+/**
+ * 构造结果表格 HTML。
+ */
+function buildResultTable(rows) {
+    return `
+        <div class="table-wrapper result-table-wrapper">
+            <table class="data-table result-table">
+                <thead>
+                    <tr>
+                        <th>项目名称</th>
+                        <th>中方院校</th>
+                        <th>层次</th>
+                        <th>独立法人</th>
+                        <th>分数</th>
+                        <th>位次</th>
+                        <th>学费</th>
+                        <th>可报专业</th>
+                        <th>选科要求</th>
+                    </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+            </table>
+        </div>
+    `;
 }
 
 /**
@@ -310,41 +366,85 @@ function renderFilterResults(groupedResults) {
  */
 function buildProgramCard(item) {
     const scoreSummary = item.score_summary || {};
-    const scoreText = item.match_type === "无分数"
-        ? "暂无录取分数记录"
-        : `${displayText(scoreSummary.year)}年 ${displayText(scoreSummary.province)} | 最低分 ${displayText(scoreSummary.min_score)} | 平均分 ${displayText(scoreSummary.avg_score)}`;
-    const independentBadge = item.is_independent
-        ? `<span class="meta-chip">独立法人</span>`
-        : "";
+    const majorText = item.matched_major_names.map((majorName) => displayText(majorName)).join("、") || "暂无专业信息";
+    const requirementText = collectRequirementText(item);
 
     return `
-        <article class="program-card">
-            <div class="program-card-header">
-                <div>
-                    <h4>${displayText(item.name)}</h4>
-                    <div class="program-meta">
-                        ${independentBadge}
-                        <span class="meta-chip">中方院校：${displayText(item.chinese_partner)}</span>
-                        <span class="meta-chip">外方院校：${displayText(item.foreign_partner)}</span>
-                        <span class="meta-chip">合作国家：${displayText(item.partner_country)}</span>
-                        <span class="meta-chip">地点：${displayText(item.province)} / ${displayText(item.city)}</span>
-                        <span class="meta-chip">层次：${displayText(item.tier)}</span>
-                        <span class="meta-chip">学费：${displayText(item.tuition_text)}</span>
-                    </div>
+        <tr>
+            <td>
+                <a class="table-link" href="/program/${item.id}">${displayText(item.name)}</a>
+                <div class="table-actions">
+                    <a href="/program/${item.id}">详情</a>
+                    <a href="/probability?program_id=${item.id}">概率</a>
                 </div>
-                ${buildMatchBadge(item.match_type, item.match_color)}
-            </div>
-            <div class="program-score">
-                <span class="meta-chip">${scoreText}</span>
-                <span class="meta-chip">${displayText(item.match_detail)}</span>
-            </div>
-            <div class="program-major-list">
-                ${item.matched_major_names.map((majorName) => `<span class="meta-chip">${majorName}</span>`).join("") || `<span class="meta-chip">暂无专业信息</span>`}
-            </div>
-            <div class="program-actions">
-                <a class="link-button" href="/program/${item.id}">查看项目详情</a>
-                <a class="link-button" href="/probability?program_id=${item.id}">查看概率</a>
-            </div>
-        </article>
+            </td>
+            <td>${displayText(item.chinese_partner)}</td>
+            <td>${displayText(item.level_category || item.tier)}</td>
+            <td>${item.is_independent ? "是" : "否"}</td>
+            <td>${displayText(scoreSummary.min_score)}</td>
+            <td>${displayNumber(scoreSummary.min_rank)}</td>
+            <td>${displayText(item.tuition_text)}</td>
+            <td>${majorText}</td>
+            <td>${requirementText}</td>
+        </tr>
     `;
+}
+
+/**
+ * 收集当前结果的选科要求展示文本。
+ */
+function collectRequirementText(item) {
+    const requirements = (item.matched_majors || [])
+        .map((major) => displayText(major.subject_requirements, "不限"))
+        .filter((value, index, values) => values.indexOf(value) === index);
+    return requirements.join("、") || "不限";
+}
+
+/**
+ * 导出当前筛选条件对应的 Word 志愿表。
+ */
+async function exportVolunteerDocument() {
+    const exportButton = document.getElementById("export-volunteer");
+    if (!exportButton || dashboardState.latestResultCount === 0) {
+        return;
+    }
+
+    exportButton.disabled = true;
+    exportButton.textContent = "正在导出...";
+
+    try {
+        const response = await fetch("/api/export_volunteer", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(collectFilterPayload())
+        });
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || "导出失败，请稍后重试。");
+        }
+
+        const blob = await response.blob();
+        const disposition = response.headers.get("Content-Disposition") || "";
+        const filenameMatch = disposition.match(/filename\*=UTF-8''([^;]+)|filename="?([^"]+)"?/);
+        const filename = filenameMatch
+            ? decodeURIComponent(filenameMatch[1] || filenameMatch[2])
+            : "志愿筛选表.docx";
+        const downloadUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(downloadUrl);
+        showToast("志愿表已开始下载。");
+    } catch (error) {
+        showToast(error.message || "导出失败。");
+    } finally {
+        exportButton.disabled = dashboardState.latestResultCount === 0;
+        exportButton.textContent = "导出志愿表（Word）";
+    }
 }

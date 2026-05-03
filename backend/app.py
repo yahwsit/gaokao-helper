@@ -14,10 +14,12 @@ Flask Web 应用主入口。
 
 import os
 import sys
+from datetime import datetime
+from io import BytesIO
 from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Set, Tuple
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_file
 
 
 # 将项目根目录加入模块搜索路径，保证直接运行当前文件时可以正常导入项目模块。
@@ -43,6 +45,9 @@ MATCH_TYPE_COLORS = {
     "保底": "#2196F3",
     "无分数": "#9E9E9E",
 }
+
+# 首页层次筛选固定选项。
+LEVEL_FILTER_OPTIONS = ["985", "211", "双一流", "独立法人", "普通本科"]
 
 # 概率等级颜色映射，供前端概率页和统计页统一使用。
 PROBABILITY_LEVEL_COLORS = {
@@ -216,6 +221,26 @@ def format_tuition(tuition: Optional[int]) -> str:
     if tuition is None:
         return "未知"
     return f"{tuition:,} 元/年"
+
+
+def normalize_program_level(program: Dict[str, object]) -> str:
+    """
+    将项目层次归一化为首页筛选使用的五类。
+
+    参数说明：
+    - program: 项目基础信息。
+
+    返回值说明：
+    - 返回 `985 / 211 / 双一流 / 独立法人 / 普通本科` 之一。
+    """
+
+    if int(program.get("is_independent") or 0) == 1:
+        return "独立法人"
+
+    tier = (program.get("tier") or "").strip()
+    if tier in {"985", "211", "双一流"}:
+        return tier
+    return "普通本科"
 
 
 def serialize_student(row: Dict[str, object]) -> Dict[str, object]:
@@ -425,6 +450,7 @@ def build_program_output(
         "province": program.get("province"),
         "city": program.get("city"),
         "tier": program.get("tier"),
+        "level_category": normalize_program_level(program),
         "program_type": program.get("program_type"),
         "duration": program.get("duration"),
         "degree_type": program.get("degree_type"),
@@ -454,6 +480,7 @@ def build_program_output(
             "batch": score_record.get("batch") if score_record else None,
             "min_score": score_record.get("min_score") if score_record else None,
             "avg_score": score_record.get("avg_score") if score_record else None,
+            "min_rank": score_record.get("min_rank") if score_record else None,
         },
     }
 
@@ -483,6 +510,10 @@ def filter_programs_for_web(payload: Dict[str, object]) -> Tuple[List[Dict[str, 
     provinces = [item.strip() for item in (payload.get("provinces") or []) if item and item.strip()]
     max_tuition = normalize_int(payload.get("max_tuition"))
     match_types = [item for item in (payload.get("match_types") or []) if item in MATCH_TYPE_ORDER]
+    if "level_filters" in payload:
+        level_filters = [item for item in (payload.get("level_filters") or []) if item in LEVEL_FILTER_OPTIONS]
+    else:
+        level_filters = LEVEL_FILTER_OPTIONS[:]
 
     normalized_filters = {
         "estimated_min": estimated_min,
@@ -492,6 +523,7 @@ def filter_programs_for_web(payload: Dict[str, object]) -> Tuple[List[Dict[str, 
         "provinces": provinces,
         "max_tuition": max_tuition,
         "match_types": match_types or MATCH_TYPE_ORDER[:],
+        "level_filters": level_filters,
     }
 
     if estimated_score is None:
@@ -511,6 +543,9 @@ def filter_programs_for_web(payload: Dict[str, object]) -> Tuple[List[Dict[str, 
         results: List[Dict[str, object]] = []
 
         for program in programs:
+            if normalize_program_level(program) not in level_filters:
+                continue
+
             if provinces and (program.get("province") not in provinces):
                 continue
 
@@ -572,6 +607,137 @@ def filter_programs_for_web(payload: Dict[str, object]) -> Tuple[List[Dict[str, 
         return results, normalized_filters
     finally:
         close_program_filter(program_filter)
+
+
+def build_export_major_text(item: Dict[str, object]) -> str:
+    """
+    生成志愿表中的专业展示文本。
+
+    参数说明：
+    - item: 单个筛选结果。
+
+    返回值说明：
+    - 返回压缩后的专业名称文本。
+    """
+
+    major_names = [name for name in item.get("matched_major_names", []) if name]
+    if not major_names:
+        return "暂无专业信息"
+    text = "、".join(major_names)
+    return text if len(text) <= 80 else f"{text[:80]}..."
+
+
+def build_export_requirement_text(item: Dict[str, object]) -> str:
+    """
+    生成志愿表中的选科要求文本。
+    """
+
+    requirements = []
+    for major in item.get("matched_majors", []) or []:
+        requirement = (major.get("subject_requirements") or "不限").strip() or "不限"
+        if requirement not in requirements:
+            requirements.append(requirement)
+    return "、".join(requirements) if requirements else "不限"
+
+
+def build_volunteer_document(results: List[Dict[str, object]], normalized_filters: Dict[str, object]) -> BytesIO:
+    """
+    根据当前筛选结果生成 Word 志愿表。
+
+    参数说明：
+    - results: 当前筛选结果。
+    - normalized_filters: 标准化后的筛选条件。
+
+    返回值说明：
+    - 返回已经写入文档内容的 BytesIO。
+    """
+
+    from docx import Document
+    from docx.enum.section import WD_ORIENT
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt
+
+    headers = ["序号", "项目名称", "中方院校", "层次", "独立法人", "分数", "位次", "学费", "可报专业", "选科要求"]
+    widths = [1.0, 4.2, 3.0, 1.35, 1.35, 1.2, 1.5, 2.0, 4.2, 2.4]
+
+    document = Document()
+    section = document.sections[0]
+    section.orientation = WD_ORIENT.LANDSCAPE
+    section.page_width = Cm(29.7)
+    section.page_height = Cm(21)
+    section.top_margin = Cm(1.1)
+    section.bottom_margin = Cm(1.0)
+    section.left_margin = Cm(0.8)
+    section.right_margin = Cm(0.8)
+
+    for style_name in ("Normal", "Title"):
+        style = document.styles[style_name]
+        style.font.name = "Microsoft YaHei"
+        style._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+
+    title = document.add_paragraph()
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    title_run = title.add_run("中外合作办学项目志愿筛选表")
+    title_run.bold = True
+    title_run.font.size = Pt(16)
+    title_run.font.name = "Microsoft YaHei"
+    title_run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+
+    summary = document.add_paragraph()
+    summary.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    summary_text = (
+        f"生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')} | "
+        f"参考分：{normalized_filters.get('estimated_score') or '未提供'} | "
+        f"结果数：{len(results)}"
+    )
+    summary.add_run(summary_text).font.size = Pt(9)
+
+    table = document.add_table(rows=1, cols=len(headers))
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.style = "Table Grid"
+    table.autofit = False
+
+    header_cells = table.rows[0].cells
+    for index, header in enumerate(headers):
+        header_cells[index].width = Cm(widths[index])
+        paragraph = header_cells[index].paragraphs[0]
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = paragraph.add_run(header)
+        run.bold = True
+        run.font.size = Pt(8)
+        run.font.name = "Microsoft YaHei"
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+
+    for index, item in enumerate(results, start=1):
+        score_summary = item.get("score_summary") or {}
+        row_values = [
+            index,
+            item.get("name") or "",
+            item.get("chinese_partner") or "",
+            item.get("level_category") or item.get("tier") or "",
+            "是" if item.get("is_independent") else "否",
+            score_summary.get("min_score") or "",
+            score_summary.get("min_rank") or "",
+            item.get("tuition_text") or "",
+            build_export_major_text(item),
+            build_export_requirement_text(item),
+        ]
+        cells = table.add_row().cells
+        for cell_index, value in enumerate(row_values):
+            cells[cell_index].width = Cm(widths[cell_index])
+            paragraph = cells[cell_index].paragraphs[0]
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT if cell_index in (1, 2, 8, 9) else WD_ALIGN_PARAGRAPH.CENTER
+            run = paragraph.add_run(str(value))
+            run.font.size = Pt(7)
+            run.font.name = "Microsoft YaHei"
+            run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+
+    output = BytesIO()
+    document.save(output)
+    output.seek(0)
+    return output
 
 
 def fetch_program_detail(program_id: int, student_id: Optional[int] = None) -> Optional[Dict[str, object]]:
@@ -1482,6 +1648,34 @@ def api_filter():
             "grouped_results": {match_type: grouped.get(match_type, []) for match_type in MATCH_TYPE_ORDER},
             "total_count": len(results),
         }
+    )
+
+
+@app.route("/api/export_volunteer", methods=["POST"])
+def export_volunteer():
+    """
+    导出当前筛选结果为 Word 志愿表。
+
+    参数说明：
+    - 请求体 JSON 与 `/api/filter` 保持一致。
+
+    返回值说明：
+    - 返回生成好的 docx 文件。
+    """
+
+    payload = request.get_json(silent=True) or {}
+    try:
+        results, normalized_filters = filter_programs_for_web(payload)
+        document_stream = build_volunteer_document(results, normalized_filters)
+    except ImportError:
+        return jsonify({"error": "当前环境缺少 python-docx，请先安装后再导出 Word。"}), 500
+
+    filename = f"志愿筛选表_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
+    return send_file(
+        document_stream,
+        mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        as_attachment=True,
+        download_name=filename,
     )
 
 
